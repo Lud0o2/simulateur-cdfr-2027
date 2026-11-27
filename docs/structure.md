@@ -30,7 +30,7 @@ simulateur-cdfr-2027/
 │   ├── deroulement/            # runner, phases, enregistrement
 │   ├── replay/                 # format, lecture, sauvegarde, lecteur
 │   ├── infra/                  # ressources, horloge, aléa, reporting
-│   ├── reseaux/                # caractéristiques, MLP, mutation, stockage
+│   ├── reseaux/                # observation, MLP, politique, stockage, entraînement
 │   ├── selection/              # glouton, aléatoire, epsilon, réseau
 │   ├── recompenses/            # variantes de récompense
 │   ├── evaluation/             # scénarios, métriques, benchmark
@@ -59,11 +59,11 @@ ont des `__init__.py`. Les commandes historiques `python -m src.match`,
 | `physique` | `Simulation`, `creer_pile`, `capturer`, `relacher`. |
 | `planification` | `AstarPlanner`, `DirectPlanner`, `Approach`. |
 | `actions` | `take_pile`, `place_pile`, `_return_home`, `construction_retenue`. |
-| `strategies` | `choose_plan`, `_play_batches`, `DROP_SITES`. |
+| `strategies` | `choose_plan`, `_play_batches`, `_play_decisions`, `CENTERED_DROPS`. |
 | `deroulement` | `play_match`. |
 | `replay` | `Replay`, `save_replay`, `LecteurReplay`, `Playback`. |
-| `reseaux` | `Network`, `features`, `EncodeurCaracteristiques`. |
-| `selection` | `Glouton`, `Aleatoire`, `MatchPolicy`. |
+| `reseaux` | `Network`, `observation`, `Modele`, `PolitiqueReseau`. |
+| `selection` | `Glouton`, `Aleatoire`, `EpsilonGlouton`. |
 | `recompenses` | `ConstructionTemps`, `Retour`, `Depots`. |
 | `evaluation` | `officiel_2027`, `_replay_rank`. |
 | `neat` | `Genome`, `NeatPolicy`, `train`, `evaluate`, `main`. |
@@ -174,6 +174,7 @@ Le calcul des remparts utilise un appariement glouton avec réaffectation : deux
 | `footprint` | Contour du robot tourné, relatif au centre. |
 | `moving` | `True` si le corps du robot est dynamique. |
 | `position` | Centre du robot. |
+| `place_robot(x, y, heading=0)` | Place le châssis à l'arrêt sans trajet, pour les situations synthétiques et les tests. |
 | `blocks` | Tuple de `Block` pour toutes les piles, tenues comprises. |
 | `score` | Score de construction des piles libres. |
 | `score_for_blocks(blocks)` | Score pour une liste de poses donnée. |
@@ -283,20 +284,23 @@ Le routeur est un A* avec points de passage. Il utilise `_segment_time` et `WAYP
 
 ## `src/reseau.py`
 
-Responsabilité : caractéristiques, réseau MLP, politique et entraînement.
+Responsabilité : observation, politique à trois têtes, persistance et entraînement.
 
 ### Constantes
 
 | Symbole | Valeur | Rôle |
 | --- | --- | --- |
-| `LAYERS` | `(97, 16, 8, 1)` | Architecture du MLP. |
+| `INPUT_SIZE` | `104` | Taille de l'observation d'une décision. |
+| `STATE_SIZE` | `79` | Bloc d'état repris de l'ancien encodage. |
+| `PILE_COUNT`, `ZONE_COUNT`, `CUP_COUNT` | `10`, `5`, `4` | Tailles des têtes. |
+| `HEAD_LAYERS` | `104 → 16 → 8 → 3 / 14 / 12` | Architectures des trois réseaux. |
+| `TAKE`, `DROP`, `GO_HOME` | `0`, `1`, `2` | Sorties de la tête principale. |
 | `TABLE_DIAGONAL` | `hypot(3000, 2000)` | Normalisation des distances. |
-| `ACTION_DISTANCE` | `84` | Indice de la ligne de distance dans les entrées. |
+| `OFFSET_LIMIT_MM`, `OFFSET_LIMIT_RAD` | `360`, `2π` | Bornes des offsets de dépôt. |
 | `MODEL` | `reseau.npz` | Modèle par défaut. |
-| `PICKUP_LIMIT` | `8` | Nombre de prises classées par le réseau. |
+| `EXAMPLE_COUNT`, `PASSES`, `MAX_PASSES` | `4000`, `32`, `512` | Budget d'amorçage supervisé. |
 | `EXPLORATION_INTERVAL` | `8` | Un match d'exploration tous les 8 matchs. |
 | `PROGRESS_WINDOW` | `50` | Patience avant redémarrage en mode sans fin. |
-| `DROP_OFFSET_LIMIT` | `200` | Décalage maximal d'une pose de dépôt, mm. |
 | `BATCH_SIZE` | `64` | Taille de lot d'apprentissage. |
 | `EPOCHS` | `8` | Budget d'époques par mise à jour. |
 | `MAX_STEPS` | `64` | Plafond de pas d'apprentissage. |
@@ -311,31 +315,33 @@ Responsabilité : caractéristiques, réseau MLP, politique et entraînement.
 
 | Symbole | Rôle |
 | --- | --- |
-| `features(simulation, held, choices, *, pickup, pickup_plans=None)` | Encode l'état et les candidats en `(N, 97)`. |
-| `_candidate_count(choices, pickup)` | Limite les prises à `PICKUP_LIMIT`. |
-| `Network` | MLP NumPy, Adam, sauvegarde/chargement `.npz`, mémoire d'expérience. |
-| `MatchPolicy` | Classe les candidats avec le réseau, gère l'exploration et `observe`. |
+| `observation(simulation, held)` | Encode une décision en `(104,)` `float32`. |
+| `masks(simulation, held)` | Sorties autorisées par tête, avant comparaison. |
+| `Network` | MLP NumPy générique : couches libres, Adam, perte masquée. |
+| `Modele` | Trois réseaux, mémoire des ouvertures, compteur de matchs, `save`/`load`. |
+| `PolitiqueReseau` | Classe les décisions autorisées, gère l'exploration et `observe`. |
+| `pack`, `unpack` | Lignes d'expérience de 111 valeurs. |
+| `_play_decisions` | Boucle prise / dépôt / retour, dans `strategies/decisions.py`. |
 | `_replay_rank(replay)` | `(score, -durée)`. |
-| `_validated_replay(network, rank, seed)` | Rejoue un match pour vérifier le rang. |
-| `_simulate_match(job)` | Fonction de worker pour les processus. |
-| `_mutate_drop_pose(network, rng)` | Mute un angle ou un décalage de dépôt. |
+| `_validated_replay(model, rank, seed)` | Rejoue un match pour vérifier le rang. |
+| `_simulate_model(job)` | Fonction de worker pour les processus. |
 | `_training_workers(count)` | Nombre de processus. |
-| `train_matches(...)` | Entraînement borné, validation, comparaison à l'incumbent. |
-| `_train_endless(...)` | Entraînement par séries. |
-| `_train_matches(...)` | Boucle générationnelle : simulation, mutation, apprentissage, sélection. |
-| `main()` | CLI `train` et `compare`. |
+| `train_model(...)` | Entraînement borné, validation, comparaison à l'incumbent. |
+| `_train_model_endless(...)` | Entraînement par séries. |
+| `_train_model(...)` | Boucle générationnelle : simulation, apprentissage masqué, sélection. |
+| `amorcer(...)`, `exemples(...)`, `justesse(...)` | Pré-entraînement supervisé de la tête principale sur des situations synthétiques étiquetées. |
+| `main()` | CLI `amorce`, `train` et `compare`. |
 
 ### Format du modèle
 
-Le fichier `.npz` contient :
+`save_ensemble` écrit un `.npz` autodescriptif. Pour chaque réseau nommé (`principal`, `prise`, `depot`) :
 
-- les poids et biais de chaque couche (`arr_0` à `arr_5`) ;
-- les moments Adam (`adam_moment_w_N`, etc.) ;
-- `drop_offsets` et `drop_angles` ;
-- `experience` : lignes `(ouverture_1, ouverture_2, rang_score, rang_temps, entrées..., cible)`, vide si aucune ;
-- `training_matches` et `adam_updates`.
+- `{nom}_layers` : tailles de couches, relues pour reconstruire le réseau ;
+- `{nom}_wN` et `{nom}_bN` : poids et biais ;
+- `{nom}_adam_moment_w_N` et compagnie : moments Adam ;
+- `{nom}_updates` : compteur de pas.
 
-`Network.load` accepte les anciens modèles à 96 entrées : il insère une ligne neutre à `ACTION_DISTANCE` et décale les indices. Il valide formes, types et valeurs finies.
+S'y ajoutent `experience` (lignes `(ouverture_1, ouverture_2, rang_score, rang_temps, action, cible, ventouse, offsets, récompense, observation...)`, largeur 115, vide si aucune) et `training_matches`. Le chargement valide formes, types `float32` et valeurs finies ; un fichier au schéma précédent est rejeté explicitement.
 
 ## `src/interface.py`
 
@@ -488,5 +494,5 @@ Toute réorganisation doit traiter ces imports : ils sont la principale raison p
 - `_approach` : un seul changement de cap par trajet, à étendre pour les passages plus étroits.
 - `_route` : points de passage échantillonnés, à densifier pour les accès étroits.
 - `_return_home` : cinq poses par cap, à élargir si les accès sont encombrés.
-- `MatchPolicy.order` : le réseau classe les huit prises les plus rapides, à élargir si elles bloquent l'exploration.
+- `PolitiqueReseau.alternatives` : les paires (pile, ventouse) sont classées par somme des deux notes, à remplacer par une tête jointe si la factorisation limite le choix.
 - `README` : étape 7 (murs et portes) et étape 8 (duels) ne sont pas implémentées.

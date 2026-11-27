@@ -67,6 +67,47 @@ def polygon_contact(
     return swept_contact(position, delta, contact_axes(corners, footprint), include_boundary=include_boundary)
 
 
+def polygon_area(polygon: tuple[Point, ...]) -> float:
+    """Aire d'un polygone simple, par la formule du lacet."""
+    return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in edges(polygon))) / 2
+
+
+def convex_intersection(polygon: tuple[Point, ...], clip: tuple[Point, ...]) -> tuple[Point, ...]:
+    """Découpe un polygone par un polygone convexe, quel que soit le sens de ses sommets."""
+    if len(polygon) < 3 or len(clip) < 3:
+        return ()
+    orientation = 1 if sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in edges(clip)) >= 0 else -1
+    output = list(polygon)
+    for (ax, ay), (bx, by) in edges(clip):
+        if not output:
+            return ()
+        source, output = output, []
+        for index, point in enumerate(source):
+            previous = source[index - 1]
+            inside = orientation * ((bx - ax) * (point[1] - ay) - (by - ay) * (point[0] - ax)) >= 0
+            was_inside = orientation * ((bx - ax) * (previous[1] - ay) - (by - ay) * (previous[0] - ax)) >= 0
+            if inside != was_inside:
+                output.append(_crossing(previous, point, (ax, ay, bx, by)))
+            if inside:
+                output.append(point)
+    return tuple(output)
+
+
+def convex_intersection_area(polygon: tuple[Point, ...], clip: tuple[Point, ...]) -> float:
+    return polygon_area(convex_intersection(polygon, clip))
+
+
+def _crossing(start: Point, end: Point, edge: tuple[float, float, float, float]) -> Point:
+    ax, ay, bx, by = edge
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    ex, ey = bx - ax, by - ay
+    denominator = dx * ey - dy * ex
+    if denominator == 0:
+        return start
+    ratio = ((ax - start[0]) * ey - (ay - start[1]) * ex) / denominator
+    return start[0] + ratio * dx, start[1] + ratio * dy
+
+
 def table_contact(position: Point, delta: Point, footprint: tuple[Point, ...], *, width: float, height: float) -> float:
     x, y = position
     dx, dy = delta

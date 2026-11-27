@@ -237,9 +237,7 @@ Voir [`Salle du trône`](#salle-du-trône). Le score final du replay est `simula
   ],
   "score": 0,
   "score_retour": 0,
-  "duree": 100.0,
-  "decalages_depot_mm": [[dx, dy]],
-  "rotations_depot_rad": [angle]
+  "duree": 100.0
 }
 ```
 
@@ -255,40 +253,43 @@ Contraintes de `Replay` :
 - `blocked` booléen, `score` entier, `action` chaîne ;
 - nombre de piles et de ventouses constant sur toutes les frames.
 
-`decalages_depot_mm` et `rotations_depot_rad` sont optionnels. `strategie`, `graine`, `serie`, `ouverture` et `score_reference` peuvent être ajoutés par l'entraînement.
+`strategie`, `graine`, `serie`, `ouverture` et `score_reference` peuvent être ajoutés par l'entraînement.
 
 ## Encodage du réseau
 
-`features()` produit une matrice `(N, 97)`.
+`observation(simulation, held)` produit un vecteur `(104,)` `float32`, une ligne par décision et sans liste de candidats.
 
 ### État global (79 valeurs)
 
-| Nombre | Contenu |
+| Indices | Contenu |
 | --- | --- |
-| 4 | `x / 3000`, `y / 2000`, `cos(cap)`, `sin(cap)` du robot. |
-| 1 | Temps restant / `MATCH_SECONDS`. |
-| 1 | Score / 80. |
-| 1 | Piles tenues / nombre de ventouses. |
-| 7 × 10 | Pour chacune des 10 premières piles : `x / 3000`, `y / 2000`, `cos(angle)`, `sin(angle)`, dans le stock initial, tenue, dans une zone. |
-| 2 | Pierres libres / 10, remparts occupés / 5. |
+| 0–3 | `x / 3000`, `y / 2000`, `cos(cap)`, `sin(cap)` du robot. |
+| 4 | Temps restant / `MATCH_SECONDS`. |
+| 5 | Score / 80. |
+| 6 | Piles tenues / nombre de ventouses. |
+| 7–76 | Pour chacune des 10 premières piles : `x / 3000`, `y / 2000`, `cos(angle)`, `sin(angle)`, dans le stock initial, tenue, dans une zone. |
+| 77–78 | Piles libres / 10, remparts occupés / 5. |
 
-Les piles manquantes sont complétées par des zéros.
+Les piles manquantes sont complétées par des zéros, y compris leur distance.
 
-### Candidat (18 valeurs)
+### Distances et remparts (25 valeurs)
 
-| Nombre | Contenu |
+| Indices | Contenu |
 | --- | --- |
-| 1 | `1` pour une prise, `0` pour une dépose. |
-| 4 | Pose de la pile : `x / 3000`, `y / 2000`, `cos`, `sin`. |
-| 1 | Distance d'action / diagonale de la table, ou `-1` si inconnue. |
-| 4 | Pose cible : `x / 3000`, `y / 2000`, `cos`, `sin`. |
-| 2 | Position de la ventouse / 380. |
-| 2 | Vecteur de face de la ventouse. |
-| 1 | Durée estimée / 8. |
-| 1 | Gain de score / 8. |
-| 2 | Offset cible - robot, normalisé. |
+| 79–88 | Distance du robot au centre de chaque pile / diagonale de la table (3 605,55 mm). |
+| 89–103 | Pour chacun des 5 remparts : occupé (0/1), distance du robot à son centre / diagonale, part de la zone non couverte par des piles. |
 
-Un candidat `None` (fin de chargement ou retour) est encodé par `-1` suivi de zéros.
+La part libre se calcule par découpage convexe exact : les piles d'un match ne se recouvrent pas, donc l'aire couverte est la somme des intersections avec la zone, et le ratio vaut `1 − couvert / aire(zone)`.
+
+### Sorties
+
+| Tête | Couches | Sorties |
+| --- | --- | --- |
+| principale | 104 → 16 → 8 → 3 | `take`, `drop`, `goHome` ; la valeur la plus haute gagne. |
+| prise | 104 → 16 → 8 → 14 | 10 piles puis 4 ventouses ; la paire retenue maximise la somme des deux notes. |
+| dépôt | 104 → 16 → 8 → 12 | 5 remparts, 4 ventouses tenues, puis offsets x, y et angle. |
+
+Les offsets sont bornés à ±360 mm et ±360°, puis divisés par ces mêmes bornes. La pose visée est le centre du rempart choisi, décalé dans son repère ; elle n'est acceptée que si la pile touche ce rempart, sinon la décision suivante est essayée. `masks()` retire avant la comparaison les actions impossibles : aucune pile prenable, aucune ventouse libre, aucune pile tenue. `goHome` n'est jamais masqué et termine la construction.
 
 ## Paramètres provisoires
 

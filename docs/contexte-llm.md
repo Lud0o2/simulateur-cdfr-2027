@@ -27,7 +27,7 @@ Le projet ne simule pas encore d'adversaire. Un seul robot évolue sur la table.
 | `src/deroulement/` | Déroulé du match. |
 | `src/replay/` | Format, lecture, sauvegarde, lecteur. |
 | `src/infra/` | Ressources, horloge, aléa, reporting, notification. |
-| `src/reseaux/` | Caractéristiques, MLP, mutation, stockage. |
+| `src/reseaux/` | Observation, MLP, politique à trois têtes, stockage, entraînement. |
 | `src/selection/` | Glouton, aléatoire, epsilon, politique réseau. |
 | `src/recompenses/` | Variantes de récompense. |
 | `src/evaluation/` | Scénarios, métriques, benchmark. |
@@ -80,9 +80,10 @@ python -B -m unittest discover -s test -v
 
 ## Ce que fait l'entraînement
 
-- `reseau.features()` encode l'état du match et chaque candidat en 97 nombres.
-- `Network` est un perceptron multicouche `97 → 16 → 8 → 1`, entraîné par Adam.
-- `MatchPolicy.order()` classe les candidats avec le réseau ; il explore aussi aléatoirement pendant l'entraînement.
+- `observation()` encode une décision en 104 nombres, sans liste de candidats.
+- `Modele` porte trois perceptrons `104 → 16 → 8 → {3, 14, 12}` entraînés par Adam : action, prise, dépôt.
+- `PolitiqueReseau.alternatives()` classe les décisions autorisées ; il explore aussi aléatoirement pendant l'entraînement.
+- `amorcer()` pré-entraîne la tête principale sur des situations synthétiques étiquetées, sans masque, jusqu'à 100 % de justesse sur un tirage distinct.
 - `train_matches()` simule des matchs en parallèle, entraîne des copies du réseau, mute les poses de dépôt et garde le meilleur réseau.
 - Le modèle est sauvegardé dans `reseau.npz`, les replays dans `replays/`.
 
@@ -154,5 +155,5 @@ Le temps des 104 tests est d'environ 10 secondes sur la machine de référence. 
 | Tour | Cercle de rayon 100 mm autour d'un des quatre centres de tour. |
 | Salle du trône | Rectangle `(0, 750, 500, 1250)` où le retour rapporte 5 ou 10 points. |
 | Replay | JSON de frames d'affichage, avec obstacles, score, durée et métadonnées optionnelles. |
-| Politique | Objet qui ordonne les candidats, généralement `MatchPolicy` autour d'un `Network`. |
+| Politique | Objet qui choisit une décision, `PolitiqueReseau` autour d'un `Modele`. |
 | Candidat | Action envisageable : prise `(durée, pile, ventouse)` ou dépose `(gain, durée, ventouse, pose)`. |

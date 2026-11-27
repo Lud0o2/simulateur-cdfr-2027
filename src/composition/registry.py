@@ -24,12 +24,9 @@ FABRIQUES = {
     "selection": {
         "glouton": "src.selection.glouton:Glouton",
         "aleatoire": "src.selection.aleatoire:Aleatoire",
-        "reseau": "src.selection.reseau:MatchPolicy",
     },
     "reseau": {
-        "mlp": "src.reseaux.mlp:Network",
-        "lineaire": "src.reseaux.lineaire:Lineaire",
-        "constante": "src.reseaux.constante:Constante",
+        "action": "src.reseaux.politique:Modele",
     },
 }
 

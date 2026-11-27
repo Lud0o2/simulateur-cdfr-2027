@@ -32,7 +32,7 @@ app.py / cli
 | `deroulement` | Déroulé du match et enregistrement. | `strategies`, `actions`, `replay`. |
 | `replay` | Format, lecture, sauvegarde, lecteur. | `domaine`, `infra`. |
 | `infra` | Ressources, horloge, aléa, reporting, notification. | Bibliothèque standard. |
-| `reseaux` | Caractéristiques, MLP, mutation, stockage, entraînement. | `domaine`, `strategies`, `actions`, NumPy. |
+| `reseaux` | Observation, MLP, politique, stockage, entraînement. | `domaine`, `strategies`, `actions`, NumPy. |
 | `selection` | Glouton, aléatoire, epsilon, politique réseau. | `reseaux`, `strategies`. |
 | `recompenses` | Variantes de récompense. | `domaine`, `regles`. |
 | `evaluation` | Scénarios, métriques, benchmark. | `deroulement`. |
@@ -51,7 +51,7 @@ l'interface au niveau module.
 | --- | --- |
 | `src/simulateur.py` | Réexporte le domaine, le terrain, le robot, les règles et `Simulation`. |
 | `src/match.py` | Réexporte la planification, les actions, les stratégies, le déroulement et les replays. |
-| `src/reseau.py` | Réexporte les caractéristiques, le réseau, la politique, la mutation et les métriques ; garde la boucle d'entraînement. |
+| `src/reseau.py` | Expose `Network`, les constantes d'apprentissage et les métriques ; garde la CLI d'entraînement et d'évaluation. |
 | `src/interface.py` | Réexporte `Playback` et `create_window` depuis `replay/player.py` et `ui/window.py`. |
 
 ## Flux d'exécution
@@ -100,44 +100,54 @@ python -m src.match
 ### 3. Match avec réseau
 
 ```text
-play_match(simulation, policy=MatchPolicy(network))
+play_match(simulation, policy=PolitiqueReseau(modele))
   -> batches = True
-  -> _play_batches(simulation, record, policy, drop_poses)
-       -> pour chaque ventouse libre :
-            -> _pickup_approach pour chaque couple (pile, ventouse)
-            -> policy.order(...)
-                 -> features(simulation, held, choices, pickup=True, pickup_plans=...)
-                 -> network.predict(inputs)
-                 -> ordre des candidats + exploration éventuelle
-            -> _take_pickup(...)
-       -> pour les piles tenues :
-            -> calcul des placements (gain, durée)
-            -> policy.order(..., pickup=False)
-            -> place_pile(...)
-       -> répète jusqu'à BUILD_DEADLINE
+  -> _play_decisions(simulation, record, policy)
+       -> policy.alternatives(simulation, held)
+            -> observation(simulation, held) : vecteur (104,)
+            -> masks(simulation, held)
+            -> têtes principale, prise, dépôt
+            -> décisions autorisées, de la meilleure à la moins bonne
+       -> prise : _pickup_approach puis _take_pickup
+       -> dépôt : pose du rempart + offsets, puis place_pile
+       -> goHome : fin de construction
+       -> répète jusqu'à BUILD_DEADLINE ou échec de toutes les décisions
   -> _return_home(...)
 ```
 
-`MatchPolicy.observe()` mémorise les lignes d'entrée et le score avant l'action pour l'apprentissage. La politique peut aussi renvoyer `None` pour demander le retour ou arrêter le chargement.
+`PolitiqueReseau.observe()` mémorise l'observation, le score avant l'action et la décision jouée pour l'apprentissage. Une décision impossible à exécuter est marquée et remplacée par la suivante sans faire avancer le temps.
 
 ### 4. Entraînement
 
 ```text
 python -m src.reseau train
-  -> Network.load(...) éventuel
-  -> train_matches(...)
+  -> Modele.load(...) éventuel
+  -> train_model(...)
        -> ProcessPoolExecutor
-            -> _simulate_match((network, seed, warmup, resume, random_match))
-                 -> play_match(Simulation(), policy=MatchPolicy(...), record_frames=False)
+            -> _simulate_model((modele, seed, warmup, resume, random_match))
+                 -> play_match(Simulation(), policy=PolitiqueReseau(...), record_frames=False)
                  -> retourne (replay, history)
-       -> _train_matches(...)
-            -> mute les poses de dépôt
-            -> entraîne des copies du réseau sur l'historique du meilleur match
+       -> _train_model(...)
+            -> cible par décision : points d'ici la fin du match, retour compris
+            -> entraîne des copies du modèle, masque sur l'action jouée
             -> évalue tous les candidats sur la table officielle
             -> garde le meilleur rang (score, -durée)
        -> _validated_replay(...)
-  -> network.save(reseau.npz)
+  -> modele.save(reseau.npz)
   -> save_replay(replay)
+```
+
+L'amorçage supervisé précède l'entraînement par match :
+
+```text
+python -m src.reseau amorce
+  -> exemples(...) : situations synthétiques étiquetées
+       -> prise : ventouse libre et pile hors zone
+       -> dépôt : chargement complet, ou partiel sans pile prenable
+       -> retour : robot vide et toutes les piles en zone
+  -> entrainer_principal(...) : cible one-hot sur les trois sorties
+  -> justesse(...) sur un tirage distinct, jusqu'à 100 %
+  -> modele.save(reseau.npz)
 ```
 
 Le mode `--endless` enchaîne les séries : il repart d'un réseau aléatoire après `PROGRESS_WINDOW = 50` matchs sans amélioration et sauvegarde le meilleur replay de chaque série.
@@ -235,18 +245,22 @@ Une ventouse armée reste dans `_armed_cups`. Quand elle capture une pile, elle 
 
 ```text
 Simulation
-  -> blocks, position, heading, held, score, free_wall_slots
-  -> features(...) : matrice (N candidats, 97)
-       -> Network.predict
-       -> ordre des candidats
-       -> MatchPolicy.order
-       -> action choisie
-       -> Simulation
-  -> MatchPolicy.observe : (ligne d'entrée, score avant)
-  -> _train_matches : cible = (score après - score avant + bonus temps) / 8
+  -> observation(simulation, held) : vecteur (104,)
+  -> masks(simulation, held) : actions autorisées
+  -> Modele.networks : tête principale (3), prise (14), dépôt (12)
+  -> PolitiqueReseau.alternatives : décisions classées
+  -> boucle de décision (strategies/decisions.py)
+       -> prise : _pickup_approach puis _take_pickup
+       -> dépôt : pose du rempart + offsets, puis place_pile
+       -> goHome : fin de construction
+  -> Simulation
+  -> PolitiqueReseau.observe : (observation, score avant, décision)
+  -> _train_model : cible = (score après - score avant + bonus temps) / 8, appliquée à l'action jouée
 ```
 
-Le détail des 97 entrées est dans [`domaine-et-regles.md`](domaine-et-regles.md#encodage-du-réseau).
+Le détail des 104 entrées et des trois têtes est dans [`domaine-et-regles.md`](domaine-et-regles.md#encodage-du-réseau).
+
+La boucle de décision remplace l'ancienne alternance stricte « charger quatre piles puis déposer » : chaque décision peut reprendre une pile entre deux dépôts, et `goHome` clôt la construction. Le chemin sans politique (`_play_reference`) et la stratégie multi-piles (`_play_batches`) restent disponibles comme références de comparaison.
 
 ## Points de couplage restants
 

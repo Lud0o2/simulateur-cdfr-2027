@@ -91,6 +91,18 @@ class Simulation:
     def position(self) -> Point:
         return tuple(self._robot.position)
 
+    def place_robot(self, x: float, y: float, heading: float = 0.0):
+        """Place le châssis à l'arrêt, sans trajet : sert aux situations synthétiques et aux tests."""
+        if self.moving:
+            raise ValueError("Le robot doit être à l'arrêt pour être placé.")
+        if not all(isfinite(value) for value in (x, y, heading)):
+            raise ValueError("La pose doit être finie.")
+        self._robot.position = (x, y)
+        self._robot.angle = heading
+        self._robot.velocity = (0, 0)
+        self._robot.angular_velocity = 0
+        self.movement = None
+
     @property
     def blocks(self) -> tuple[Block, ...]:
         return tuple(self._block(pile) for pile in self._piles)

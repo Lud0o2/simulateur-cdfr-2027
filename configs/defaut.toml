@@ -17,5 +17,5 @@ id = "construction_temps"
 id = "glouton"
 
 [reseau]
-id = "mlp"
+id = "action"
 modele = "reseau.npz"

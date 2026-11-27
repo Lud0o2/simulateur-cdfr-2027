@@ -1,5 +1,4 @@
 import ast
-from math import pi
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import mock_open, patch
@@ -9,8 +8,6 @@ import numpy as np
 from src.actions import ACTIONS
 from src.actions.construction import construction_retenue, peut_construire
 from src.composition import composer, profil_defaut, resoudre
-from src.reseaux.constante import Constante
-from src.reseaux.lineaire import Lineaire
 from src.domaine.modele import Candidat, Observation
 from src.domaine.robot import CAPACITES, Construction, Mouvement, RobotSpec, Ventouse
 from src.domaine.scenario import ScenarioSpec
@@ -172,13 +169,10 @@ class CompositionTest(TestCase):
         scenario = ScenarioSpec(TERRAIN, principal, adversaires=(robot,))
         self.assertEqual(scenario.adversaires[0].id, "rectangle_demo")
 
-    def test_network_variants_are_registered(self):
-        self.assertIs(resoudre("reseau", "lineaire"), Lineaire)
-        self.assertIs(resoudre("reseau", "constante"), Constante)
-        lineaire = Lineaire(np.random.default_rng(0))
-        constante = Constante(2.0)
-        self.assertEqual(constante.predict(np.zeros((2, 97), dtype=np.float32)).tolist(), [2.0, 2.0])
-        self.assertEqual(lineaire.predict(np.zeros((2, 97), dtype=np.float32)).shape, (2,))
+    def test_action_model_is_registered(self):
+        from src.reseaux.politique import Modele
+
+        self.assertIs(resoudre("reseau", "action"), Modele)
 
     def test_default_composition_resolves(self):
         composition = composer(profil_defaut())

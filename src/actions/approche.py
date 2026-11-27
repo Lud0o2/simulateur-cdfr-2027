@@ -83,12 +83,18 @@ def _drop_target(block, destination, angle, start):
     return destination - (center - start).rotated(turn), turn
 
 
+def _drop_pose(block, destination, angle):
+    """Empreinte de la pile à sa pose finale visée."""
+    turn = remainder(remainder(angle, 2 * pi) - block.angle, 2 * pi)
+    center = Vec2d(*block.position)
+    corners = tuple(tuple(destination + (Vec2d(*corner) - center).rotated(turn)) for corner in block.corners)
+    return Block(tuple(destination), block.angle + turn, corners)
+
+
 def _drop_approach(block, destination, angle, state, planner=None):
     start, footprints, obstacles = state
     end, turn = _drop_target(block, destination, angle, start)
-    center = Vec2d(*block.position)
-    corners = tuple(tuple(destination + (Vec2d(*corner) - center).rotated(turn)) for corner in block.corners)
-    if not _wall_drop_zones(Block(tuple(destination), block.angle + turn, corners))[1]:
+    if not _wall_drop_zones(_drop_pose(block, destination, angle))[1]:
         return None
     return _planifier(planner, start, end, turn, footprints, obstacles)
 

@@ -8,10 +8,9 @@ from ..domaine.scenario import ScenarioSpec
 from ..evaluation.scenarios import officiel_2027
 from ..planification.astar import AstarPlanner
 from ..recompenses.construction_temps import ConstructionTemps
-from ..reseaux.caracteristiques import EncodeurCaracteristiques
+from ..reseaux.politique import PolitiqueReseau
 from .registry import resoudre
 from ..selection.glouton import Glouton
-from ..selection.reseau import MatchPolicy
 from .config import Profil, defaut
 
 
@@ -34,8 +33,7 @@ def composer(profil: Profil | None = None) -> Composition:
     encodeur = None
     if profil.selection == "reseau" and Path(profil.modele).exists():
         reseau = resoudre("reseau", profil.reseau).load(profil.modele)
-        selecteur = MatchPolicy(reseau)
-        encodeur = EncodeurCaracteristiques()
+        selecteur = PolitiqueReseau(reseau)
     actions = tuple(
         action for action in ACTIONS
         if action.construction is None or scenario.robot.supports(action.construction)

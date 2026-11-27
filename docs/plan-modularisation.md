@@ -62,8 +62,8 @@ La section [8.1](#81-autres-sous-parties-à-modulariser) détaille les sous-part
 | `Simulation` code en dur la cinématique holonome, les vitesses, la masse et les seuils de ventouse. | Un autre robot ou une base différentielle impose de modifier le moteur. |
 | `match.py` contient à la fois le routeur A*, les actions, la stratégie et le replay. | Changer de pathfinding ou de stratégie impose de toucher au même fichier. |
 | `reseau.py` importe des fonctions privées de `match.py`. | La politique, l'encodage et l'apprentissage ne sont pas séparables. |
-| `MatchPolicy` lit `network.drop_offsets` et `drop_angles` par `getattr`. | Le contrat entre politique et réseau est implicite. |
-| `features()` fixe 97 entrées et 10 piles. | Changer de réseau impose de réécrire l'encodage. |
+| ~~`MatchPolicy` lit `network.drop_offsets` et `drop_angles` par `getattr`.~~ Résolu : les offsets sont des sorties du réseau de dépôt. | Le contrat entre politique et réseau est explicite. |
+| ~~`features()` fixe 97 entrées et 10 piles.~~ Remplacé par `observation()` à 104 valeurs, sans candidats. | L'encodage reste un contrat unique, versionné par la taille du vecteur. |
 | Le score de construction est dans `simulateur.py`, la récompense d'entraînement dans `reseau.py`, la sélection de référence dans `match.py`. | Les trois notions sont mélangées. |
 | Aucune notion de capacité de construction par ventouse. | Impossible d'exprimer `mur` / `tour` / `porte` dans le TOML. |
 | Un seul robot. | Les duels et les adversaires ne sont pas préparés. |
@@ -466,7 +466,7 @@ Variantes :
 | Module | Identifiant | Description |
 | --- | --- | --- |
 | `selection/glouton.py` | `glouton` | Classe par `reward / duration`, comme `choose_plan`. |
-| `selection/reseau.py` | `reseau` | Politique actuelle `MatchPolicy`. |
+| Politique à trois têtes (dans `reseaux/politique.py`) | `action` | Décision directe take / drop / goHome, sans candidat à classer. |
 | `selection/aleatoire.py` | `aleatoire` | Mélange les candidats. Utile aux tests et à l'exploration. |
 | `selection/epsilon.py` | `epsilon_glouton` | Décorateur : exploration aléatoire avec probabilité ε. |
 
@@ -508,22 +508,18 @@ Variantes :
 
 | Module | Identifiant | Description |
 | --- | --- | --- |
-| `reseaux/mlp.py` | `mlp` | MLP NumPy actuel `97 → 16 → 8 → 1`, Adam. |
-| `reseaux/lineaire.py` | `lineaire` | Régression linéaire, baseline et test de contrat. |
-| `reseaux/constante.py` | `constante` | Valeur constante, pour tester la sélection sans apprentissage. |
-| Adaptateur externe | `torch_mlp` | Optionnel, si un jour PyTorch est ajouté. |
+| `reseaux/politique.py` | `action` | Trois MLP NumPy `104 → 16 → 8 → {3, 14, 12}`, Adam et perte masquée. |
+| Adaptateur externe | — | Optionnel, si un jour PyTorch est ajouté. |
 
-`EncodeurCaracteristiques` est séparé du réseau : changer de type de réseau ne doit pas imposer de réécrire `features()`, et changer d'encodage doit être explicite via `schema_entree`.
+L'encodage a été remplacé par `observation()` : une décision, un vecteur de 104 valeurs, sans liste de candidats. Les variantes linéaire et constante ont été retirées avec `MatchPolicy`, leur contrat à une sortie n'ayant plus de sens avec trois têtes.
 
 Le fichier `.npz` doit contenir des métadonnées :
 
 ```text
-network_id       = "mlp"
-feature_schema   = "match-2027-v1"
-robot_id         = "robotronik"
-terrain_id       = "officiel_2027"
-reward_id        = "construction_temps"
-input_size       = 97
+principal_layers = [104, 16, 8, 3]
+prise_layers     = [104, 16, 8, 14]
+depot_layers     = [104, 16, 8, 12]
+input_size       = 104
 ```
 
 `stockage.py` refuse un modèle dont le schéma ou la taille ne correspond pas, avec un message explicite.
@@ -713,7 +709,7 @@ construction = "porte" -> {porte, tour, mur}
 | Module | Contenu |
 | --- | --- |
 | `selection/glouton.py` | `choose_plan` sans la partie score. |
-| `selection/reseau.py` | `MatchPolicy`. |
+| `reseaux/politique.py` | `PolitiqueReseau`, `Modele`. |
 | `selection/aleatoire.py` | Mélange reproductible. |
 | `selection/epsilon.py` | Décorateur d'exploration. |
 
@@ -740,7 +736,7 @@ Le plan principal couvre les axes robot, physique, planification, actions, réco
 | Orchestration du match | `play_match` mélange phases, choix de stratégie, enregistrement des frames, retour et construction du replay. `_play_batches` mélange génération de candidats, politique, chargement et déchargement. | `deroulement/runner.py`, `deroulement/recorder.py`, `deroulement/phases.py`, `strategies/candidats.py`. | On doit pouvoir changer la stratégie ou le mode d'enregistrement sans toucher au déroulé du match. |
 | Règlement et barème | `MATCH_SECONDS`, `BUILD_DEADLINE`, `construction_score` (3/5), `throne_room_score` (10/5) sont dispersés dans `simulateur.py` et `match.py`. | `regles/match_2027.py`, `regles/bareme.py`, `regles/phases.py`. | Le score du jeu n'est pas la récompense d'apprentissage. Un changement de saison ou l'ajout des tours/portes doit se faire dans un module de règles. |
 | Entraînement | `Network` porte les poids, l'optimiseur Adam, les moments, les poses de dépôt, la mémoire d'expérience et les compteurs. `_train_endless` et `_train_matches` portent l'orchestration, la mutation, l'évaluation, le reporting et les séries. | `reseaux/optimiseur.py`, `reseaux/memoire.py`, `reseaux/mutation.py`, `reseaux/execution.py`, `reseaux/validation.py`, `reseaux/series.py`, `reseaux/rapport.py`, `reseaux/hyperparametres.py`. | Chaque variante (SGD, autre mutation, mémoire bornée, exécution série/parallèle/factice, reporting silencieux) devient testable et remplaçable. |
-| Caractéristiques et observation | `features()` lit directement `Simulation` et code en dur 97 entrées, 10 piles, les normalisations et les index. | `reseaux/observation.py`, `reseaux/caracteristiques/globales.py`, `piles.py`, `candidats.py`, `normalisation.py`, `schema.py`. | Un nouveau réseau ou une nouvelle observation ne doit pas réécrire l'encodage ni casser les anciens modèles. Le schéma versionné rend la compatibilité explicite. |
+| Caractéristiques et observation | `observation()` lit directement `Simulation` et code en dur 104 entrées, 10 piles, 5 remparts, les normalisations et les index. | `reseaux/observation.py`, `reseaux/caracteristiques/globales.py`, `piles.py`, `candidats.py`, `normalisation.py`, `schema.py`. | Un nouveau réseau ou une nouvelle observation ne doit pas réécrire l'encodage ni casser les anciens modèles. Le schéma versionné rend la compatibilité explicite. |
 | Préhenseur et approches | `Simulation._capture` code la ventouse, `_pickup_approach` code l'approche sur les deux grands côtés, `_drop_approach` code la dépose. | `domaine/prehenseur.py`, `physique/prehenseur_ventouse.py`, `actions/approche.py`, `actions/depose.py`. | Une pince, une ventouse différente ou un autre nombre de points de prise doit être un module. L'approche est un axe de variation distinct du préhenseur. |
 | Scénario de simulation | `Simulation(obstacles, blocks, robot)` reçoit des tuples bruts ; le terrain, le robot, les piles initiales et la graine sont assemblés à plusieurs endroits. | `domaine/scenario.py` avec `ScenarioSpec` : terrain, robots, obstacles, piles initiales, graine. | Un scénario de test, un scénario officiel et un duel deviennent interchangeables et reproductibles. |
 | Exécution des matchs | `ProcessPoolExecutor` est construit directement dans `train_matches` et `_train_endless`, avec des `map` et des initialisations de signal. | `reseaux/execution.py` : `ExecuteurMatch` série, processus, thread, factice. | Les tests peuvent exécuter sans processus, et les variantes de parallélisme deviennent mesurables. |
@@ -802,7 +798,7 @@ Chaque phase doit laisser le dépôt vert et le comportement par défaut inchang
 | `play_match`, `record`, `_frame` | `deroulement/runner.py`, `deroulement/recorder.py`, `replay/recorder.py` |
 | `features` | `reseaux/observation.py`, `reseaux/caracteristiques/` |
 | `Network` | `reseaux/mlp.py`, `reseaux/optimiseur.py`, `reseaux/memoire.py`, `reseaux/stockage.py` |
-| `MatchPolicy` | `selection/reseau.py` |
+| `PolitiqueReseau` | `reseaux/politique.py` |
 | `_train_matches`, `_train_endless` | `reseaux/entrainement.py`, `execution.py`, `mutation.py`, `series.py`, `rapport.py` |
 | `Replay`, `save_replay` | `replay/format.py`, `replay/io.py`, `replay/store.py`, `replay/lecture.py`, `replay/player.py` |
 | `create_window` et ses closures | `ui/window.py`, `ui/canvas_renderer.py`, `ui/manual_controller.py`, `ui/replay_controller.py`, `ui/theme.py`, `ui/assets.py` |
@@ -915,7 +911,7 @@ Actions :
 1. Créer `src/recompenses/base.py` et les variantes.
 2. Créer `src/selection/base.py` et les variantes.
 3. Créer `src/reseaux/base.py`, `caracteristiques.py`, `mlp.py`, `lineaire.py`.
-4. Déplacer `features`, `Network`, `MatchPolicy` et l'entraînement.
+4. Déplacer `observation`, `Network`, `PolitiqueReseau` et l'entraînement.
 5. Faire de `src/reseau.py` une façade CLI.
 6. Ajouter les métadonnées de modèle et les tests de compatibilité.
 7. Vérifier que `construction_temps` reproduit la cible actuelle `(Δscore + bonus temps) / 8`.
@@ -1029,7 +1025,7 @@ Un test parcourt les imports et refuse les symboles commençant par `_` entre pa
 ### 10.6 Compatibilité
 
 - Un ancien replay sans métadonnées s'ouvre toujours.
-- Un ancien modèle `.npz` à 96 entrées se charge toujours.
+- Les modèles `.npz` au schéma à une sortie ne sont plus lisibles : `Modele.load` les rejette explicitement, et la CLI repart d'un réseau neuf sauf avec `--resume`.
 - Un TOML sans `construction`, `[mouvement]` ou `planificateur` se charge avec les valeurs par défaut.
 - Les commandes `python -m src.match`, `python -m src.reseau` et `python -m src.interface` fonctionnent encore.
 
